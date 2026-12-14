@@ -365,7 +365,8 @@ pub struct SymbolIndex {
     python_providers: OnceLock<BTreeMap<String, BTreeSet<(String, String)>>>,
     pub(crate) c_includes: BTreeMap<String, Vec<c::Include>>,
     moon_mods: BTreeMap<String, moonbit::MoonModManifest>,
-    moon_pkgs: BTreeMap<String, moonbit::MoonPkgManifest>,
+    moon_pkg_jsons: BTreeMap<String, moonbit::MoonPkgManifest>,
+    moon_pkg_dsls: BTreeMap<String, moonbit::MoonPkgManifest>,
     verification: VerificationIndex,
     labels: FileItems<LabelSpan>,
     labels_by_tag: ItemNames,
@@ -623,11 +624,11 @@ impl SymbolIndex {
                 }
             }
             Some("moon.pkg.json") => {
-                self.moon_pkgs
+                self.moon_pkg_jsons
                     .insert(dir.to_owned(), moonbit::MoonPkgManifest::parse_json(source));
             }
             Some("moon.pkg") => {
-                self.moon_pkgs
+                self.moon_pkg_dsls
                     .insert(dir.to_owned(), moonbit::MoonPkgManifest::parse_pkg(source));
             }
             Some(name) if is_ts_config_filename(name) => {
@@ -648,7 +649,18 @@ impl SymbolIndex {
     }
 
     pub(crate) fn moon_pkg_for(&self, dir: &str) -> Option<&moonbit::MoonPkgManifest> {
-        self.moon_pkgs.get(dir)
+        let key = moonbit::norm_pkg_dir(dir);
+        self.moon_pkg_dsls
+            .get(key)
+            .or_else(|| self.moon_pkg_jsons.get(key))
+    }
+
+    /// True if both indexes observed identical MoonBit module and package manifests.
+    #[must_use]
+    pub fn has_same_moon_manifests(&self, other: &Self) -> bool {
+        self.moon_mods == other.moon_mods
+            && self.moon_pkg_jsons == other.moon_pkg_jsons
+            && self.moon_pkg_dsls == other.moon_pkg_dsls
     }
 
     pub(crate) fn go_package_files<'a>(&'a self, dir: &'a str) -> impl Iterator<Item = &'a str> {
@@ -932,6 +944,15 @@ impl SymbolIndex {
                 "pyproject.toml" => {
                     self.python_projects.remove(dir);
                     self.python_providers.take();
+                }
+                "moon.mod.json" => {
+                    self.moon_mods.remove(dir);
+                }
+                "moon.pkg.json" => {
+                    self.moon_pkg_jsons.remove(dir);
+                }
+                "moon.pkg" => {
+                    self.moon_pkg_dsls.remove(dir);
                 }
                 n if is_ts_config_filename(n) => {
                     self.ts_configs.remove(file);

@@ -542,3 +542,67 @@ prop_verify _ = True
         diagnostics(&alias_forbid)
     );
 }
+
+#[test]
+fn regression_r_m1_moonbit_manifest_only_edit_triggers_git_drift_forbidden_dep() {
+    let mut repo = TestRepo::new();
+    repo.with_kcl_mod("moon_drift", &[])
+        .spec(
+            "system.k",
+            r#"import ael
+import ael.impl
+import ael.ref
+
+ael.Component("front") {
+    title = "Front"
+    statement = "Front package."
+    forbids = [ref.component("secret")]
+}
+
+ael.Component("secret") {
+    title = "Secret"
+    statement = "Restricted secret package."
+}
+
+impl.Bind(ref.component("front")) {
+    owns = [impl.glob("src/front/**")]
+}
+
+impl.Bind(ref.component("secret")) {
+    owns = [impl.glob("src/secret/**")]
+}
+"#,
+        )
+        .write("moon.mod.json", r#"{ "name": "org/app", "source": "src" }"#)
+        .write("src/secret/vault.mbt", "pub fn key() -> Int { 7 }\n")
+        .write("src/front/moon.pkg.json", r#"{ "import": [] }"#)
+        .write("src/front/app.mbt", "pub fn ok() -> Int { @sec.key() }\n");
+
+    let mut engine = Engine::new(EngineConfig::new(repo.root())).expect("engine");
+    engine.lock().expect("lock succeeds");
+    repo.commit("baseline");
+
+    // Mutate ONLY `src/front/moon.pkg.json` (leave `.mbt` untouched) to route `@sec` to `org/app/secret`.
+    repo.write(
+        "src/front/moon.pkg.json",
+        r#"{ "import": [{ "path": "org/app/secret", "alias": "sec" }] }"#,
+    );
+
+    let report = engine
+        .check(&CheckOptions {
+            base: Some(ael_engine::GitRev::head()),
+            strict: true,
+            ..CheckOptions::default()
+        })
+        .expect("check with git base succeeds");
+    assert!(
+        diagnostics(&report).iter().any(|d| {
+            d.rule == Rule::ArchForbiddenDep
+                && d.loc
+                    .as_ref()
+                    .is_some_and(|l| l.file.as_os_str() == "src/front/app.mbt")
+        }),
+        "expected git_drift arch/forbidden-dep on manifest-only edit, got: {:?}",
+        diagnostics(&report)
+    );
+}

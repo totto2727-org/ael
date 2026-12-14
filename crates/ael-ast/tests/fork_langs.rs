@@ -758,3 +758,113 @@ governance ReleaseGate {
     assert_eq!(lbl1[0].tag, "gate.step");
     assert_ne!(lbl1[0].scope_hash, lbl2[0].scope_hash);
 }
+
+#[test]
+fn regression_r_c1_r_m2_r_m1_r_m2_manifest_removal_root_pkg_headerless_hs_and_using() {
+    // [R-C1] + [R-M2]: root MoonBit package (`dir_of("lib.mbt") == "."`), subpackage importing root,
+    // coexisting `moon.pkg.json` + `moon.pkg`, and `remove_file` on manifests without panic.
+    let repo = TestRepo::new();
+    repo.write("moon.mod.json", r#"{ "name": "org/rootpkg" }"#)
+        .write(
+            "moon.pkg.json",
+            r#"{ "import": [{ "path": "org/rootpkg/sub", "alias": "s" }] }"#,
+        )
+        .write("lib.mbt", "pub fn root_fn() -> Int { @s.sub_fn() }\n")
+        .write(
+            "sub/moon.pkg.json",
+            r#"{ "import": [{ "path": "org/rootpkg", "alias": "root" }] }"#,
+        )
+        .write("sub/moon.pkg", "import {\n  \"org/rootpkg\" @root,\n}\n")
+        .write(
+            "sub/helper.mbt",
+            "pub fn sub_fn() -> Int { @root.root_fn() }\n",
+        );
+
+    let mut index = SymbolIndex::build(repo.root(), &[]);
+    let root_imp = index
+        .file("lib.mbt")
+        .iter()
+        .find(|s| s.import_ref() == Some(&ImportRef::MoonBitPackage("s".into())))
+        .expect("@s import in root lib.mbt")
+        .clone();
+    assert_eq!(
+        index
+            .resolve_import(&root_imp)
+            .files
+            .iter()
+            .map(|t| t.file.as_str())
+            .collect::<Vec<_>>(),
+        vec!["sub/helper.mbt"]
+    );
+
+    let sub_imp = index
+        .file("sub/helper.mbt")
+        .iter()
+        .find(|s| s.import_ref() == Some(&ImportRef::MoonBitPackage("root".into())))
+        .expect("@root import in sub/helper.mbt")
+        .clone();
+    assert_eq!(
+        index
+            .resolve_import(&sub_imp)
+            .files
+            .iter()
+            .map(|t| t.file.as_str())
+            .collect::<Vec<_>>(),
+        vec!["lib.mbt"]
+    );
+
+    // Removing `sub/moon.pkg` must not panic and must keep `sub/moon.pkg.json` active.
+    let before = index.clone();
+    index.remove_file("sub/moon.pkg");
+    assert!(!index.has_same_moon_manifests(&before));
+    assert_eq!(
+        index
+            .resolve_import(&sub_imp)
+            .files
+            .iter()
+            .map(|t| t.file.as_str())
+            .collect::<Vec<_>>(),
+        vec!["lib.mbt"]
+    );
+    // Removing remaining manifests must not panic.
+    index.remove_file("sub/moon.pkg.json");
+    index.remove_file("moon.pkg.json");
+    index.remove_file("moon.mod.json");
+
+    // [R-m1]: Headerless Haskell file resolves via path suffix fallback.
+    let hs_repo = TestRepo::new();
+    hs_repo
+        .write("src/Util.hs", "helper :: Int -> Int\nhelper x = x + 1\n")
+        .write(
+            "src/Main.hs",
+            "module Main (main) where\nimport Util\nmain :: Int\nmain = helper 1\n",
+        );
+    let hs_index = SymbolIndex::build(hs_repo.root(), &[]);
+    let util_imp = hs_index
+        .file("src/Main.hs")
+        .iter()
+        .find(|s| matches!(s.import_ref(), Some(ImportRef::HaskellModule { module, .. }) if module == "Util"))
+        .expect("Util import");
+    assert_eq!(
+        hs_index
+            .resolve_import(util_imp)
+            .files
+            .iter()
+            .map(|t| t.file.as_str())
+            .collect::<Vec<_>>(),
+        vec!["src/Util.hs"]
+    );
+
+    // [R-m2]: `pub using @pkg { type Foo, trait Bar, baz }` without `as` extracts Foo, Bar, baz.
+    let using_src = "pub using @pkg { type Foo, trait Bar, baz }\n";
+    let using_syms = extract_symbols(Path::new("src/reexport.mbt"), using_src);
+    for expected in ["Foo", "Bar", "baz"] {
+        assert!(
+            using_syms
+                .iter()
+                .any(|s| s.name == expected && s.is_public()),
+            "expected `{expected}` from `pub using` in {:?}",
+            using_syms.iter().map(|s| &s.name).collect::<Vec<_>>()
+        );
+    }
+}

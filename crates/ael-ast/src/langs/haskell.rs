@@ -338,7 +338,7 @@ impl LanguageSpec for HaskellLang {
                 .index
                 .file(file)
                 .iter()
-                .find(|s| s.kind() == SymbolKind::Module)
+                .find(|s| s.kind() == SymbolKind::Module && s.is_public())
                 .map(|s| s.qualified.as_str());
 
             let matched = match declared_module {

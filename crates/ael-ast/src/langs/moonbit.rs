@@ -421,7 +421,7 @@ impl LanguageSpec for MoonBitLang {
         if pkg.is_empty() {
             return Vec::new();
         }
-        let from_dir = dir_of(ctx.from_file);
+        let from_dir = norm_pkg_dir(dir_of(ctx.from_file));
 
         // 1. If a `moon.pkg.json` or `moon.pkg` manifest exists for the importer's package,
         //    resolve `@alias` through the manifest and `moon.mod.json` (never guessing).
@@ -442,7 +442,7 @@ impl LanguageSpec for MoonBitLang {
                     // External module (e.g. `moonbitlang/core/json`).
                     return Vec::new();
                 };
-                if target_dir == from_dir {
+                if norm_pkg_dir(&target_dir) == from_dir {
                     return Vec::new();
                 }
                 return mbt_files_in_dir(ctx, &target_dir);
@@ -457,8 +457,14 @@ impl LanguageSpec for MoonBitLang {
     }
 }
 
+/// Normalize a MoonBit package directory key so root (`"."` / `""`) uses `""` consistently.
+pub(crate) fn norm_pkg_dir(dir: &str) -> &str {
+    let trimmed = dir.trim_matches('/');
+    if trimmed == "." { "" } else { trimmed }
+}
+
 fn join_dir(base: &str, sub: &str) -> String {
-    match (base.trim_matches('/'), sub.trim_matches('/')) {
+    match (norm_pkg_dir(base), norm_pkg_dir(sub)) {
         ("", "") => String::new(),
         ("", s) | (s, "") => s.to_owned(),
         (b, s) => format!("{b}/{s}"),
@@ -466,12 +472,13 @@ fn join_dir(base: &str, sub: &str) -> String {
 }
 
 fn mbt_files_in_dir(ctx: &ImportResolveCtx<'_>, target_dir: &str) -> Vec<String> {
+    let target = norm_pkg_dir(target_dir);
     ctx.index
         .parsed_files()
         .filter(|file| {
             file.ends_with(".mbt")
                 && !path_is_test_or_bench(Path::new(file))
-                && dir_of(file) == target_dir
+                && norm_pkg_dir(dir_of(file)) == target
         })
         .map(str::to_owned)
         .collect()
@@ -485,7 +492,7 @@ fn mbt_files_matching_suffix(ctx: &ImportResolveCtx<'_>, pkg: &str, from_dir: &s
             if !file.ends_with(".mbt") || path_is_test_or_bench(Path::new(file)) {
                 return false;
             }
-            let dir = dir_of(file);
+            let dir = norm_pkg_dir(dir_of(file));
             dir != from_dir && (dir == pkg || dir.ends_with(&suffix))
         })
         .map(str::to_owned)
@@ -638,7 +645,8 @@ fn extract_single_alias_target<'a>(node: Node<'_>, src: &'a [u8]) -> Option<&'a 
         }
     }
 
-    // Fallback: direct identifier child (e.g. `A` inside `@pkg.(A, B as C)`).
+    // Fallback: direct identifier child (e.g. `A` inside `@pkg.(A, B as C)`) or
+    // `qualified_type_identifier` (e.g. `type Foo` / `trait Bar` inside `using @pkg { ... }`).
     for child in &children {
         if is_ident_kind(child.kind())
             && let Ok(text) = child.utf8_text(src)
@@ -646,6 +654,20 @@ fn extract_single_alias_target<'a>(node: Node<'_>, src: &'a [u8]) -> Option<&'a 
             let trimmed = text.trim();
             if !trimmed.is_empty() {
                 return Some(trimmed);
+            }
+        }
+        if child.kind() == "qualified_type_identifier" {
+            if let Some(dot) = find_first_descendant_text(*child, "dot_identifier", src)
+                .map(|s| s.trim().trim_start_matches('.'))
+                .filter(|s| !s.is_empty())
+            {
+                return Some(dot);
+            }
+            if let Some(ident) = find_first_descendant_text(*child, "identifier", src)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(ident);
             }
         }
     }
