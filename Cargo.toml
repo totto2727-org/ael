@@ -28,6 +28,7 @@ askama = { version = "0.16", default-features = false, features = ["derive", "st
 axum = "0.8"
 blake3 = "1.8"
 camino = { version = "1", features = ["serde1"] }
+cc = "1"
 clap = { version = "4", features = ["derive"] }
 derive_more = { version = "2", features = ["as_ref", "deref", "deref_mut", "display"] }
 fs-err = "3"
@@ -66,6 +67,9 @@ toml = "1.2"
 tree-sitter = "0.27"
 tree-sitter-c = "0.24"
 tree-sitter-go = "0.25"
+tree-sitter-haskell = "0.24.1"
+tree-sitter-language = "0.1"
+tree-sitter-moonbit = "0.1.0"
 tree-sitter-python = "0.25"
 tree-sitter-rust = "0.24"
 tree-sitter-typescript = "0.23"

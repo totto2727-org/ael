@@ -15,7 +15,7 @@ use crate::langs::ts_resolver::{
 };
 use crate::langs::typescript::{TypeScriptLang, TypeScriptModule};
 use crate::langs::{
-    c, extract_file, extract_symbols, go, language_for_id, python, rust, typescript,
+    c, extract_file, extract_symbols, go, language_for_id, moonbit, python, rust, typescript,
 };
 use crate::model::{
     AnchorTarget, DeclKind, ExternalImport, ImportDestination, ImportRef, ImportResolution,
@@ -364,6 +364,9 @@ pub struct SymbolIndex {
     /// The projects providing each top-level Python name, built on first use.
     python_providers: OnceLock<BTreeMap<String, BTreeSet<(String, String)>>>,
     pub(crate) c_includes: BTreeMap<String, Vec<c::Include>>,
+    moon_mods: BTreeMap<String, moonbit::MoonModManifest>,
+    moon_pkg_jsons: BTreeMap<String, moonbit::MoonPkgManifest>,
+    moon_pkg_dsls: BTreeMap<String, moonbit::MoonPkgManifest>,
     verification: VerificationIndex,
     labels: FileItems<LabelSpan>,
     labels_by_tag: ItemNames,
@@ -542,6 +545,42 @@ impl SymbolIndex {
                         }
                     }
                 }
+                Some(LanguageId::MoonBit) => {
+                    for dir in path
+                        .ancestors()
+                        .skip(1)
+                        .take_while(|dir| visited.insert(("moon.mod.json", *dir)))
+                    {
+                        let manifest = dir.join("moon.mod.json");
+                        if fs::symlink_metadata(repo_root.join(&manifest))
+                            .is_ok_and(|meta| meta.is_file())
+                        {
+                            manifests.push(
+                                manifest
+                                    .into_os_string()
+                                    .into_string()
+                                    .expect("UTF-8 source path"),
+                            );
+                        }
+                    }
+                    if let Some(parent) = path.parent() {
+                        for name in ["moon.pkg.json", "moon.pkg"] {
+                            if visited.insert((name, parent)) {
+                                let manifest = parent.join(name);
+                                if fs::symlink_metadata(repo_root.join(&manifest))
+                                    .is_ok_and(|meta| meta.is_file())
+                                {
+                                    manifests.push(
+                                        manifest
+                                            .into_os_string()
+                                            .into_string()
+                                            .expect("UTF-8 source path"),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
                 _ => continue,
             }
         }
@@ -579,6 +618,19 @@ impl SymbolIndex {
                 self.python_projects.insert(dir.to_owned());
                 self.python_providers.take();
             }
+            Some("moon.mod.json") => {
+                if let Some(manifest) = moonbit::MoonModManifest::parse(source) {
+                    self.moon_mods.insert(dir.to_owned(), manifest);
+                }
+            }
+            Some("moon.pkg.json") => {
+                self.moon_pkg_jsons
+                    .insert(dir.to_owned(), moonbit::MoonPkgManifest::parse_json(source));
+            }
+            Some("moon.pkg") => {
+                self.moon_pkg_dsls
+                    .insert(dir.to_owned(), moonbit::MoonPkgManifest::parse_pkg(source));
+            }
             Some(name) if is_ts_config_filename(name) => {
                 self.ts_configs.insert(file.to_owned(), source.to_owned());
                 self.ts_resolver.take();
@@ -590,6 +642,25 @@ impl SymbolIndex {
 
     pub(crate) fn go_module_for(&self, file: &str) -> Option<(&str, &go::GoManifest)> {
         nearest(&self.go_modules, file)
+    }
+
+    pub(crate) fn moon_mod_for(&self, file: &str) -> Option<(&str, &moonbit::MoonModManifest)> {
+        nearest(&self.moon_mods, file)
+    }
+
+    pub(crate) fn moon_pkg_for(&self, dir: &str) -> Option<&moonbit::MoonPkgManifest> {
+        let key = moonbit::norm_pkg_dir(dir);
+        self.moon_pkg_dsls
+            .get(key)
+            .or_else(|| self.moon_pkg_jsons.get(key))
+    }
+
+    /// True if both indexes observed identical MoonBit module and package manifests.
+    #[must_use]
+    pub fn has_same_moon_manifests(&self, other: &Self) -> bool {
+        self.moon_mods == other.moon_mods
+            && self.moon_pkg_jsons == other.moon_pkg_jsons
+            && self.moon_pkg_dsls == other.moon_pkg_dsls
     }
 
     pub(crate) fn go_package_files<'a>(&'a self, dir: &'a str) -> impl Iterator<Item = &'a str> {
@@ -873,6 +944,15 @@ impl SymbolIndex {
                 "pyproject.toml" => {
                     self.python_projects.remove(dir);
                     self.python_providers.take();
+                }
+                "moon.mod.json" => {
+                    self.moon_mods.remove(dir);
+                }
+                "moon.pkg.json" => {
+                    self.moon_pkg_jsons.remove(dir);
+                }
+                "moon.pkg" => {
+                    self.moon_pkg_dsls.remove(dir);
                 }
                 n if is_ts_config_filename(n) => {
                     self.ts_configs.remove(file);
@@ -1337,7 +1417,11 @@ impl SymbolIndex {
                 return typescript::resolve_request(&ctx, import_ref);
             }
             ImportRef::CHeader(header) => return c::resolve_includes(&ctx, header),
-            ImportRef::RustPath(_) | ImportRef::GoPackage(_) => {}
+            ImportRef::RustPath(_)
+            | ImportRef::GoPackage(_)
+            | ImportRef::FslFile { .. }
+            | ImportRef::HaskellModule { .. }
+            | ImportRef::MoonBitPackage(_) => {}
         }
 
         let lang = language_for_id(import_ref.language_id());
@@ -1356,6 +1440,11 @@ impl SymbolIndex {
             let external = match import_ref {
                 ImportRef::RustPath(raw) => self.external_rust_crate(span, raw),
                 ImportRef::GoPackage(path) => Some(ExternalImport::GoPackage(path.clone())),
+                ImportRef::HaskellModule { module, .. } => {
+                    Some(ExternalImport::HaskellModule(module.clone()))
+                }
+                ImportRef::MoonBitPackage(pkg) => Some(ExternalImport::MoonBitPackage(pkg.clone())),
+                ImportRef::FslFile { .. } => None,
                 _ => unreachable!("resolved by the owning language"),
             };
             if let Some(import) = external {
@@ -1538,7 +1627,14 @@ fn manifest_name(file: &str) -> Option<&str> {
     let name = file.rsplit('/').next()?;
     (matches!(
         name,
-        "package.json" | "go.mod" | "go.work" | "pyproject.toml" | "pnpm-workspace.yaml"
+        "package.json"
+            | "go.mod"
+            | "go.work"
+            | "pyproject.toml"
+            | "pnpm-workspace.yaml"
+            | "moon.mod.json"
+            | "moon.pkg.json"
+            | "moon.pkg"
     ) || is_ts_config_filename(name))
     .then_some(name)
 }

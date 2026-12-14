@@ -231,7 +231,7 @@ pub fn has_child_text(node: Node<'_>, src: &[u8], kind: &str, pred: impl Fn(&str
 }
 
 /// Union of Tree-sitter comment node kinds across all built-in language grammars.
-const ALL_COMMENT_KINDS: &[&str] = &["comment", "line_comment", "block_comment"];
+const ALL_COMMENT_KINDS: &[&str] = &["comment", "line_comment", "block_comment", "haddock"];
 
 /// Specification for a concrete declaration span passed to [`SpanBuilder::push_decl`].
 #[derive(Debug, Clone)]
@@ -388,6 +388,13 @@ impl<'a> SpanBuilder<'a> {
 
     /// Push a concrete declaration span described by `spec`.
     pub fn push_decl(&mut self, spec: DeclSpec<'_>) {
+        let node = spec.node;
+        self.push_decl_nodes(spec, &[node]);
+    }
+
+    /// Push a concrete declaration span spanning and hashing multiple AST nodes in order
+    /// (for example, a Haskell type signature and all pattern-matching equations).
+    pub fn push_decl_nodes(&mut self, spec: DeclSpec<'_>, nodes: &[Node<'_>]) {
         let DeclSpec {
             node,
             kind,
@@ -399,20 +406,23 @@ impl<'a> SpanBuilder<'a> {
             is_definition,
             signature,
         } = spec;
+        let span = nodes.iter().fold(LineSpan::from_node(node), |acc, n| {
+            acc.union(LineSpan::from_node(*n))
+        });
         let module_path = module_path.unwrap_or_else(|| self.module_path.clone());
         self.out.push(SymbolSpan {
             file: self.file.clone(),
             module_path,
             name: name.to_string(),
             qualified,
-            span: LineSpan::from_node(node),
+            span,
             details: SymbolDetails::Decl(DeclDetails {
                 kind,
                 is_public,
                 is_test,
                 is_definition,
                 signature,
-                body_hash: Some(hash_ast_tokens(node, self.source, ALL_COMMENT_KINDS)),
+                body_hash: Some(hash_ast_nodes(nodes, self.source, ALL_COMMENT_KINDS)),
                 package_paths: self.package_paths.clone(),
             }),
         });
@@ -471,6 +481,7 @@ pub fn path_is_test_or_bench(path: &Path) -> bool {
             if stem.starts_with("test_")
                 || stem.starts_with("bench_")
                 || stem.ends_with("_test")
+                || stem.ends_with("_wbtest")
                 || stem.ends_with("_bench")
             {
                 return true;
@@ -569,8 +580,9 @@ impl<'a> CommentLabelExtractor<'a> {
                 if tag_len > 0 {
                     let scope_hash = cached_scope_hash
                         .get_or_insert_with(|| {
-                            self.scope_node(node)
-                                .map(|scope| hash_ast_tokens(scope, self.src, self.comment_kinds))
+                            let scopes = self.scope_nodes(node);
+                            (!scopes.is_empty())
+                                .then(|| hash_ast_nodes(&scopes, self.src, self.comment_kinds))
                         })
                         .clone();
                     self.out.push(LabelSpan {
@@ -585,7 +597,7 @@ impl<'a> CommentLabelExtractor<'a> {
         }
     }
 
-    fn scope_node<'tree>(&self, comment_node: Node<'tree>) -> Option<Node<'tree>> {
+    fn scope_nodes<'tree>(&self, comment_node: Node<'tree>) -> Vec<Node<'tree>> {
         // 1. Prefer the nearest enclosing named function/method across supported languages so
         //    wrapping guarded statements in an `if (!skip_wal)` branch still changes the scope hash.
         let mut anonymous_callable: Option<Node<'tree>> = None;
@@ -597,7 +609,15 @@ impl<'a> CommentLabelExtractor<'a> {
                 | "function_declaration"
                 | "generator_function_declaration"
                 | "method_definition"
-                | "method_declaration" => return Some(parent),
+                | "method_declaration"
+                | "function"
+                | "bind"
+                | "impl_definition"
+                | "test_definition"
+                | "action_declaration"
+                | "property_declaration"
+                | "init_declaration"
+                | "def_declaration" => return vec![parent],
                 "arrow_function"
                 | "function_expression"
                 | "func_literal"
@@ -611,43 +631,134 @@ impl<'a> CommentLabelExtractor<'a> {
             cur = parent.parent();
         }
         if let Some(callable) = anonymous_callable {
-            return Some(callable);
+            return vec![callable];
         }
 
         // 2. When placed directly above a top-level or member declaration/statement, bind to the
-        //    immediately following non-comment named sibling.
+        //    immediately following non-comment, non-annotation named sibling.
         let mut next = comment_node.next_named_sibling();
         while let Some(sib) = next {
-            if !self.comment_kinds.contains(&sib.kind()) {
-                return Some(sib);
+            if !self.comment_kinds.contains(&sib.kind()) && sib.kind() != "annotation" {
+                return self.expand_sibling_scope(sib);
             }
             next = sib.next_named_sibling();
         }
 
         // 3. Fallback: enclosing non-root container node (e.g. trailing guard inside a class/impl).
-        comment_node.parent().filter(|p| p.parent().is_some())
+        comment_node
+            .parent()
+            .filter(|p| p.parent().is_some())
+            .into_iter()
+            .collect()
+    }
+
+    fn expand_sibling_scope<'tree>(&self, sib: Node<'tree>) -> Vec<Node<'tree>> {
+        match sib.kind() {
+            // Haskell type signature above function/bind equations: include all following clauses
+            // with a matching name so body edits trigger `drift/label-modified`.
+            "signature" => {
+                let mut names = Vec::new();
+                if let Some(name) = sib
+                    .child_by_field_name("name")
+                    .and_then(|n| n.utf8_text(self.src).ok())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    names.push(name);
+                }
+                if let Some(list) = sib.child_by_field_name("names") {
+                    let mut c = list.walk();
+                    for child in list.named_children(&mut c) {
+                        if let Ok(text) = child.utf8_text(self.src) {
+                            let trimmed = text.trim();
+                            if !trimmed.is_empty() {
+                                names.push(trimmed);
+                            }
+                        }
+                    }
+                }
+                let mut nodes = vec![sib];
+                if !names.is_empty() {
+                    let mut cur = sib.next_named_sibling();
+                    while let Some(next_sib) = cur {
+                        if self.comment_kinds.contains(&next_sib.kind()) {
+                            cur = next_sib.next_named_sibling();
+                            continue;
+                        }
+                        if matches!(next_sib.kind(), "function" | "bind")
+                            && next_sib
+                                .child_by_field_name("name")
+                                .and_then(|n| n.utf8_text(self.src).ok())
+                                .map(str::trim)
+                                .is_some_and(|n| names.contains(&n))
+                        {
+                            nodes.push(next_sib);
+                            cur = next_sib.next_named_sibling();
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                nodes
+            }
+            // Haskell multi-equation function/bind without preceding signature: include all
+            // consecutive clauses with the same name.
+            "function" | "bind" => {
+                let target_name = sib
+                    .child_by_field_name("name")
+                    .and_then(|n| n.utf8_text(self.src).ok())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let mut nodes = vec![sib];
+                if let Some(target) = target_name {
+                    let mut cur = sib.next_named_sibling();
+                    while let Some(next_sib) = cur {
+                        if self.comment_kinds.contains(&next_sib.kind()) {
+                            cur = next_sib.next_named_sibling();
+                            continue;
+                        }
+                        if matches!(next_sib.kind(), "function" | "bind")
+                            && next_sib
+                                .child_by_field_name("name")
+                                .and_then(|n| n.utf8_text(self.src).ok())
+                                .map(str::trim)
+                                == Some(target)
+                        {
+                            nodes.push(next_sib);
+                            cur = next_sib.next_named_sibling();
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                nodes
+            }
+            _ => vec![sib],
+        }
     }
 }
 
-fn hash_ast_tokens(node: Node<'_>, src: &[u8], comment_kinds: &[&str]) -> String {
+fn hash_ast_nodes(nodes: &[Node<'_>], src: &[u8], comment_kinds: &[&str]) -> String {
     let mut hasher = blake3::Hasher::new();
-    let mut stack = vec![node];
-    while let Some(cur) = stack.pop() {
-        if comment_kinds.contains(&cur.kind()) {
-            continue;
-        }
-        if cur.child_count() == 0 {
-            if let Ok(text) = cur.utf8_text(src) {
-                for word in text.split_whitespace() {
-                    // Length-prefix each token to prevent boundary ambiguity across adjacent tokens.
-                    hasher.update(&(word.len() as u64).to_le_bytes());
-                    hasher.update(word.as_bytes());
-                }
+    for &node in nodes {
+        let mut stack = vec![node];
+        while let Some(cur) = stack.pop() {
+            if comment_kinds.contains(&cur.kind()) {
+                continue;
             }
-        } else {
-            for idx in (0..cur.child_count()).rev() {
-                if let Some(child) = cur.child(idx) {
-                    stack.push(child);
+            if cur.child_count() == 0 {
+                if let Ok(text) = cur.utf8_text(src) {
+                    for word in text.split_whitespace() {
+                        // Length-prefix each token to prevent boundary ambiguity across adjacent tokens.
+                        hasher.update(&(word.len() as u64).to_le_bytes());
+                        hasher.update(word.as_bytes());
+                    }
+                }
+            } else {
+                for idx in (0..cur.child_count()).rev() {
+                    if let Some(child) = cur.child(idx) {
+                        stack.push(child);
+                    }
                 }
             }
         }

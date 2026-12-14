@@ -36,13 +36,16 @@ pub enum LanguageId {
     TypeScript,
     Go,
     Python,
+    Fsl,
+    Haskell,
+    MoonBit,
 }
 
 impl LanguageId {
     /// All supported built-in languages.
     pub const ALL: &'static [Self] = <Self as strum::VariantArray>::VARIANTS;
 
-    /// Canonical lowercase language identifier (`"rust"`, `"c"`, `"typescript"`, `"go"`, `"python"`).
+    /// Canonical lowercase language identifier (`"rust"`, `"c"`, `"typescript"`, `"go"`, `"python"`, `"fsl"`, `"haskell"`, `"moonbit"`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         self.into()
@@ -57,6 +60,9 @@ impl LanguageId {
             Self::TypeScript => "TypeScript",
             Self::Go => "Go",
             Self::Python => "Python",
+            Self::Fsl => "FSL",
+            Self::Haskell => "Haskell",
+            Self::MoonBit => "MoonBit",
         }
     }
 
@@ -69,6 +75,9 @@ impl LanguageId {
             Self::TypeScript => "ts",
             Self::Go => "go",
             Self::Python => "python",
+            Self::Fsl => "fsl",
+            Self::Haskell => "haskell",
+            Self::MoonBit => "moonbit",
         }
     }
 
@@ -81,6 +90,9 @@ impl LanguageId {
             Self::TypeScript => &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"],
             Self::Go => &["go"],
             Self::Python => &["py"],
+            Self::Fsl => &["fsl"],
+            Self::Haskell => &["hs"],
+            Self::MoonBit => &["mbt"],
         }
     }
 
@@ -91,24 +103,28 @@ impl LanguageId {
             Self::Rust => &["/mod.rs"],
             Self::TypeScript => &["/index.ts", "/index.tsx"],
             Self::Python => &["/__init__.py"],
-            Self::C | Self::Go => &[],
+            Self::C | Self::Go | Self::Fsl | Self::Haskell | Self::MoonBit => &[],
         }
     }
 
     /// Whether `.` is accepted as an anchor separator alias for `::` in symbol names.
     #[must_use]
     pub const fn accepts_dot_anchor_separator(self) -> bool {
-        matches!(self, Self::Go | Self::Python | Self::TypeScript)
+        matches!(
+            self,
+            Self::Go | Self::Python | Self::TypeScript | Self::Fsl | Self::Haskell
+        )
     }
 
     /// Comment forms that mark an `@ael-label <tag>` section, as they appear in source.
     #[must_use]
     pub const fn label_comment_forms(self) -> &'static [&'static str] {
         match self {
-            Self::Rust | Self::C | Self::TypeScript | Self::Go => {
+            Self::Rust | Self::C | Self::TypeScript | Self::Go | Self::Fsl | Self::MoonBit => {
                 &["// @ael-label <tag>", "/* @ael-label <tag> */"]
             }
             Self::Python => &["# @ael-label <tag>"],
+            Self::Haskell => &["-- @ael-label <tag>", "{- @ael-label <tag> -}"],
         }
     }
 
@@ -145,6 +161,21 @@ impl LanguageId {
                 "With several `pyproject.toml` projects, an absolute import resolves in the importer's own project first, then at the repository root, then in the one other project that provides the package.",
                 "Nested classes qualify through their enclosing classes: `Outer::Inner::method`. `@overload` stubs and their implementation, a property and its setter and deleter, and a name defined in each branch of an `if` or `try` are one symbol.",
                 "Functions named `test_*` are test symbols. So are `test_*` methods of a class named `Test*`, `*Test`, `*Tests`, `*TestCase` or `*TestSuite`, of a class derived from a `TestCase`, or of any class in a test file.",
+            ],
+            Self::Fsl => &[
+                "Specifications (`spec`, `compose`, `refinement`, `domain`, `requirements`, `business`, `dbsystem`, `machine`) qualify their nested declarations as `Spec::member`.",
+                "Relative `from \"...\"` clauses in `use`, `implements`, `delegates`, `before`, `after`, and `import` resolve to repository `.fsl` files.",
+                "`scenario` and `forbidden` blocks are indexed as test symbols for `verified_by` bindings.",
+            ],
+            Self::Haskell => &[
+                "Top-level functions, `data`, `newtype`, `type`, `class`, and `instance` declarations are indexed; explicit module export lists control public visibility.",
+                "`import` statements resolve `Foo.Bar` to repository files matching `Foo/Bar.hs`, and unresolved imports are tracked as external Haskell modules.",
+                "Both `--` line comments (including Haddock) and `{- ... -}` block comments carry `@ael-label` anchors.",
+            ],
+            Self::MoonBit => &[
+                "Top-level `fn`, `struct`, `enum`, `trait`, `type`, `impl`, `let`, `const`, and `test` declarations are indexed, with `pub` visibility mapped to public symbols.",
+                "Qualified package references (`@pkg.sym`) resolve to repository `.mbt` directories matching the package path suffix, and unresolved references are tracked as external packages.",
+                "`test \"name\" { ... }` blocks and `*_test.mbt` / `*_wbtest.mbt` files are indexed as test symbols for `verified_by` bindings.",
             ],
         }
     }
@@ -474,6 +505,18 @@ pub enum ImportRef {
     PythonModule(PythonImport),
     /// C `#include` directive (`"local.h"` vs `<stdint.h>`).
     CHeader(CHeader),
+    /// FSL relative file import (`use ... from "cart.fsl"`, `implements ... from "abs.fsl"`).
+    FslFile {
+        raw: String,
+        normalized: Option<RepoPath>,
+    },
+    /// Haskell `import` module name (e.g. `App.Auth.Session`) with optional GHC PackageImports qualifier.
+    HaskellModule {
+        module: String,
+        package: Option<String>,
+    },
+    /// MoonBit package reference (e.g. `auth` or `org/pkg/auth` from `@auth.foo`).
+    MoonBitPackage(String),
 }
 
 impl ImportRef {
@@ -486,6 +529,9 @@ impl ImportRef {
             Self::GoPackage(_) => LanguageId::Go,
             Self::PythonModule(_) => LanguageId::Python,
             Self::CHeader(_) => LanguageId::C,
+            Self::FslFile { .. } => LanguageId::Fsl,
+            Self::HaskellModule { .. } => LanguageId::Haskell,
+            Self::MoonBitPackage(_) => LanguageId::MoonBit,
         }
     }
 }
@@ -586,6 +632,8 @@ pub enum ExternalImport {
         member: Option<String>,
     },
     CHeader(String),
+    HaskellModule(String),
+    MoonBitPackage(String),
 }
 
 impl ExternalImport {
@@ -597,7 +645,9 @@ impl ExternalImport {
             | Self::GoPackage(path)
             | Self::TypeScriptPackage(path)
             | Self::PythonModule { path, .. }
-            | Self::CHeader(path) => path,
+            | Self::CHeader(path)
+            | Self::HaskellModule(path)
+            | Self::MoonBitPackage(path) => path,
         }
     }
 }
@@ -903,7 +953,7 @@ impl SymbolSpan {
     /// at least as specific as [`Self::qualified`] (e.g. `graph::Graph::build`, `Graph::build`,
     /// `pager::flush`, or top-level `flush`, while rejecting bare method names like `build`).
     ///
-    /// For Go, Python, and TypeScript symbols, `.` is accepted as a separator alias for `::`.
+    /// For Go, Python, TypeScript, FSL, and Haskell symbols, `.` is accepted as a separator alias for `::`.
     #[must_use]
     fn matches_canonical_suffix(&self, candidate: &str) -> bool {
         matches_name_suffix(
@@ -917,7 +967,7 @@ impl SymbolSpan {
     /// True iff this non-import symbol matches a symbol anchor name (exact, `::`-aligned suffix
     /// at least as specific as `qualified`, or `qualified`).
     ///
-    /// For Go, Python, and TypeScript symbols, `.` is accepted as a separator alias for `::`.
+    /// For Go, Python, TypeScript, FSL, and Haskell symbols, `.` is accepted as a separator alias for `::`.
     #[must_use]
     pub fn matches_anchor(&self, sym: &str) -> bool {
         match &self.details {

@@ -20,6 +20,7 @@ pub const DEFAULT_PRODUCTION_IGNORES: &[&str] = &[
     "docs/**",
     "**/docs/**",
     "**/*_test.*",
+    "**/*_wbtest.*",
     "**/test_*.*",
     "**/*.test.*",
     "**/*.spec.*",

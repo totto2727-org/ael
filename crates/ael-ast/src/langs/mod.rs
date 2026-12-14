@@ -1,7 +1,10 @@
 //! Pluggable Tree-sitter language specifications and built-in registry.
 
 pub mod c;
+pub mod fsl;
 pub mod go;
+pub mod haskell;
+pub mod moonbit;
 pub mod python;
 pub mod rust;
 pub(crate) mod ts_resolver;
@@ -16,7 +19,10 @@ use crate::model::{ImportRef, LabelSpan, LanguageId, ResolvedImportTarget, Symbo
 use crate::query::{extract_comment_labels, extract_comment_labels_from_tree, parse_tree};
 
 pub use self::c::CLang;
+pub use self::fsl::FslLang;
 pub use self::go::GoLang;
+pub use self::haskell::HaskellLang;
+pub use self::moonbit::MoonBitLang;
 pub use self::python::PythonLang;
 pub use self::rust::RustLang;
 pub use self::typescript::TypeScriptLang;
@@ -104,6 +110,9 @@ static C_LANG: CLang = CLang;
 static TS_LANG: TypeScriptLang = TypeScriptLang;
 static GO_LANG: GoLang = GoLang;
 static PYTHON_LANG: PythonLang = PythonLang;
+static FSL_LANG: FslLang = FslLang;
+static HASKELL_LANG: HaskellLang = HaskellLang;
+static MOONBIT_LANG: MoonBitLang = MoonBitLang;
 
 /// Look up the built-in language specification for a [`LanguageId`].
 #[must_use]
@@ -114,6 +123,9 @@ pub fn language_for_id(id: LanguageId) -> &'static dyn LanguageSpec {
         LanguageId::TypeScript => &TS_LANG,
         LanguageId::Go => &GO_LANG,
         LanguageId::Python => &PYTHON_LANG,
+        LanguageId::Fsl => &FSL_LANG,
+        LanguageId::Haskell => &HASKELL_LANG,
+        LanguageId::MoonBit => &MOONBIT_LANG,
     }
 }
 

@@ -19,7 +19,8 @@
   <a href="#how-it-works">How it works</a> ·
   <a href="#trust-model">Trust model</a> ·
   <a href="https://ael.sh/docs">Docs</a> ·
-  <a href="https://ael.sh/w/sqlite">Workbench</a>
+  <a href="https://ael.sh/w/sqlite">Workbench</a> ·
+  <a href="docs/upstream-differences.md">Upstream differences</a>
 </p>
 
 <a id="live-examples"></a>

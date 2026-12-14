@@ -15,6 +15,7 @@ dependencies = [
  "ael-testkit",
  "anyhow",
  "blake3",
+ "cc",
  "derive_more",
  "fs-err",
  "gix",
@@ -30,6 +31,9 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-c",
  "tree-sitter-go",
+ "tree-sitter-haskell",
+ "tree-sitter-language",
+ "tree-sitter-moonbit",
  "tree-sitter-python",
  "tree-sitter-rust",
  "tree-sitter-typescript",
@@ -5775,10 +5779,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-haskell"
+version = "0.24.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "781de30e0d1ec8e6db4ed799d36ce1cedaf4684374dada45ebe2a8ea44c3f814"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-language"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0af592be68c579aa78a16846bd19422978c3c52e438523d45ff5d1bff1f9d4a"
+
+[[package]]
+name = "tree-sitter-moonbit"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "decbca7af597f38d9ffdeac7b9937ba0c9aa1b9dab6efea0fae8ccd8fa3c6bcf"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
 
 [[package]]
 name = "tree-sitter-python"
