@@ -134,7 +134,8 @@ impl LanguageSpec for FslLang {
                         continue;
                     };
                     let qualified = qualify_with_enclosing(node, name, src);
-                    let sig = node.utf8_text(src).ok().map(normalize_whitespace);
+                    let sig = header_before_child_token(node, src, &["="])
+                        .or_else(|| node.utf8_text(src).ok().map(normalize_whitespace));
                     out.push_decl(
                         DeclSpec::new(node, DeclKind::Const, name)
                             .qualified(qualified)
@@ -153,10 +154,11 @@ impl LanguageSpec for FslLang {
                         DeclKind::Method
                     };
                     let qualified = join_qualified(&containers, name);
-                    let sig = node.utf8_text(src).ok().and_then(|text| {
-                        text.split_once('=')
-                            .map(|(lhs, _)| normalize_whitespace(lhs))
-                    });
+                    let sig = if let Some(body) = node.child_by_field_name("body") {
+                        brace_or_semi_signature(node, src, Some(body))
+                    } else {
+                        header_before_child_token(node, src, &["="])
+                    };
                     out.push_decl(
                         DeclSpec::new(node, kind, name)
                             .qualified(qualified)
@@ -364,4 +366,15 @@ fn join_qualified(containers: &[&str], name: &str) -> String {
 fn qualify_with_enclosing(node: Node<'_>, name: &str, src: &[u8]) -> String {
     let containers = enclosing_containers(node, src);
     join_qualified(&containers, name)
+}
+
+fn header_before_child_token(node: Node<'_>, src: &[u8], stop_kinds: &[&str]) -> Option<String> {
+    let mut cursor = node.walk();
+    let end = node
+        .children(&mut cursor)
+        .find(|child| stop_kinds.contains(&child.kind()))
+        .map_or(node.end_byte(), |child| child.start_byte());
+    let slice = std::str::from_utf8(&src[node.start_byte()..end]).ok()?;
+    let cleaned = normalize_whitespace(slice);
+    (!cleaned.is_empty()).then_some(cleaned)
 }

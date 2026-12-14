@@ -45,7 +45,7 @@ impl LanguageId {
     /// All supported built-in languages.
     pub const ALL: &'static [Self] = <Self as strum::VariantArray>::VARIANTS;
 
-    /// Canonical lowercase language identifier (`"rust"`, `"c"`, `"typescript"`, `"go"`, `"python"`).
+    /// Canonical lowercase language identifier (`"rust"`, `"c"`, `"typescript"`, `"go"`, `"python"`, `"fsl"`, `"haskell"`, `"moonbit"`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         self.into()
@@ -510,8 +510,11 @@ pub enum ImportRef {
         raw: String,
         normalized: Option<RepoPath>,
     },
-    /// Haskell `import` module name (e.g. `App.Auth.Session`).
-    HaskellModule(String),
+    /// Haskell `import` module name (e.g. `App.Auth.Session`) with optional GHC PackageImports qualifier.
+    HaskellModule {
+        module: String,
+        package: Option<String>,
+    },
     /// MoonBit package reference (e.g. `auth` or `org/pkg/auth` from `@auth.foo`).
     MoonBitPackage(String),
 }
@@ -527,7 +530,7 @@ impl ImportRef {
             Self::PythonModule(_) => LanguageId::Python,
             Self::CHeader(_) => LanguageId::C,
             Self::FslFile { .. } => LanguageId::Fsl,
-            Self::HaskellModule(_) => LanguageId::Haskell,
+            Self::HaskellModule { .. } => LanguageId::Haskell,
             Self::MoonBitPackage(_) => LanguageId::MoonBit,
         }
     }
@@ -950,7 +953,7 @@ impl SymbolSpan {
     /// at least as specific as [`Self::qualified`] (e.g. `graph::Graph::build`, `Graph::build`,
     /// `pager::flush`, or top-level `flush`, while rejecting bare method names like `build`).
     ///
-    /// For Go, Python, and TypeScript symbols, `.` is accepted as a separator alias for `::`.
+    /// For Go, Python, TypeScript, FSL, and Haskell symbols, `.` is accepted as a separator alias for `::`.
     #[must_use]
     fn matches_canonical_suffix(&self, candidate: &str) -> bool {
         matches_name_suffix(
@@ -964,7 +967,7 @@ impl SymbolSpan {
     /// True iff this non-import symbol matches a symbol anchor name (exact, `::`-aligned suffix
     /// at least as specific as `qualified`, or `qualified`).
     ///
-    /// For Go, Python, and TypeScript symbols, `.` is accepted as a separator alias for `::`.
+    /// For Go, Python, TypeScript, FSL, and Haskell symbols, `.` is accepted as a separator alias for `::`.
     #[must_use]
     pub fn matches_anchor(&self, sym: &str) -> bool {
         match &self.details {

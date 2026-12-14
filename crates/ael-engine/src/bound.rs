@@ -889,7 +889,7 @@ impl<'a> BoundWorkspace<'a> {
         span: &SymbolSpan,
         mut paths: Option<&mut BTreeMap<String, bool>>,
     ) -> Option<ResolvedImportTarget> {
-        let path = match span.import_ref()? {
+        let candidates: Vec<String> = match span.import_ref()? {
             ImportRef::RelativePath {
                 normalized: Some(path),
                 ..
@@ -897,7 +897,18 @@ impl<'a> BoundWorkspace<'a> {
             | ImportRef::TypeScriptPath {
                 normalized: Some(path),
                 ..
-            } => path,
+            } => ts_import_candidates(path.as_str()),
+            ImportRef::FslFile {
+                normalized: Some(path),
+                ..
+            } => {
+                let raw = path.as_str();
+                let mut out = vec![raw.to_owned()];
+                if !raw.ends_with(".fsl") {
+                    out.push(format!("{raw}.fsl"));
+                }
+                out
+            }
             _ => return None,
         };
         let spec = self
@@ -905,7 +916,7 @@ impl<'a> BoundWorkspace<'a> {
             .is_none()
             .then(|| self.spec_dir())
             .flatten();
-        ts_import_candidates(path.as_str())
+        candidates
             .into_iter()
             .find(|path| {
                 path != span.file.as_str()

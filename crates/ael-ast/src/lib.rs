@@ -1,9 +1,9 @@
 //! Multilingual Tree-sitter symbol, label, and import indexing for AEL.
 //!
 //! This crate is 100% graph-agnostic and KCL-agnostic: it extracts normalized [`SymbolSpan`],
-//! [`ImportRef`], and [`LabelSpan`] records across Rust, C, TypeScript/TSX, Go, and Python using
-//! bundled `.scm` Tree-sitter queries in a single parse pass per file, and resolves
-//! language-specific imports to indexed repository-relative files.
+//! [`ImportRef`], and [`LabelSpan`] records across Rust, C, TypeScript/TSX, Go, Python, FSL,
+//! Haskell, and MoonBit using bundled `.scm` Tree-sitter queries in a single parse pass per file,
+//! and resolves language-specific imports to indexed repository-relative files.
 
 pub mod git;
 pub mod index;

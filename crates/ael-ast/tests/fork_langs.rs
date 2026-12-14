@@ -133,7 +133,12 @@ spec = pure ()
     // Internal import resolves to src/App/Crypto.hs; external import is classified as ExternalImport.
     let crypto_imp = spans
         .iter()
-        .find(|s| s.import_ref() == Some(&ImportRef::HaskellModule("App.Crypto".into())))
+        .find(|s| {
+            matches!(
+                s.import_ref(),
+                Some(ImportRef::HaskellModule { module, package: None }) if module == "App.Crypto"
+            )
+        })
         .expect("App.Crypto import");
     let crypto_res = index.resolve_import(crypto_imp);
     assert_eq!(
@@ -148,7 +153,12 @@ spec = pure ()
 
     let map_imp = spans
         .iter()
-        .find(|s| s.import_ref() == Some(&ImportRef::HaskellModule("Data.Map".into())))
+        .find(|s| {
+            matches!(
+                s.import_ref(),
+                Some(ImportRef::HaskellModule { module, package: None }) if module == "Data.Map"
+            )
+        })
         .expect("Data.Map import");
     let map_res = index.resolve_import(map_imp);
     assert!(map_res.files.is_empty());
@@ -497,4 +507,254 @@ compose OrderSystem {
     let h3 = v3.iter().find(|s| s.name == "inc").unwrap().body_hash();
     assert_eq!(h1, h2);
     assert_ne!(h1, h3);
+}
+
+#[test]
+fn haskell_regression_multiclause_hash_label_scope_imports_signatures_and_self_reexport() {
+    // [C1] + [C2]: label above signature hashes body, and 2nd clause edit changes both body_hash and label scope_hash.
+    let v1 = r#"module Auth (verify) where
+
+-- @ael-label hs.verify
+verify :: Int -> Bool
+verify 0 = False
+verify n = n > 0
+"#;
+    let v2 = r#"module Auth (verify) where
+
+-- @ael-label hs.verify
+verify :: Int -> Bool
+verify 0 = False
+verify n = n > 10
+"#;
+    let syms1 = extract_symbols(Path::new("src/Auth.hs"), v1);
+    let syms2 = extract_symbols(Path::new("src/Auth.hs"), v2);
+    let f1 = syms1.iter().find(|s| s.name == "verify").unwrap();
+    let f2 = syms2.iter().find(|s| s.name == "verify").unwrap();
+    assert_eq!(f1.start_line(), 4);
+    assert_eq!(f1.end_line(), 6);
+    assert_ne!(f1.body_hash(), f2.body_hash());
+
+    let lbl1 = extract_labels(Path::new("src/Auth.hs"), v1);
+    let lbl2 = extract_labels(Path::new("src/Auth.hs"), v2);
+    assert_ne!(lbl1[0].scope_hash, lbl2[0].scope_hash);
+
+    // [M7] + [m2]: AST boundary signatures do not truncate on `where` inside identifiers,
+    // and `module SelfExp (module SelfExp) where` exports all declarations.
+    let self_exp = r#"module SelfExp (module SelfExp) where
+
+data Somewhere = Here | There
+
+class Anywhere a where
+  go :: a -> Int
+"#;
+    let se_syms = extract_symbols(Path::new("src/SelfExp.hs"), self_exp);
+    let somewhere = se_syms.iter().find(|s| s.name == "Somewhere").unwrap();
+    assert!(somewhere.is_public());
+    assert_eq!(somewhere.signature(), Some("data Somewhere"));
+    let anywhere = se_syms.iter().find(|s| s.name == "Anywhere").unwrap();
+    assert!(anywhere.is_public());
+    assert_eq!(anywhere.signature(), Some("class Anywhere a"));
+
+    // [M4]: explicit module header prevents external `Data.Map` from matching `src/MyApp/Data/Map.hs`,
+    // and GHC PackageImports `import "containers" App.Crypto` stays external.
+    let repo = TestRepo::new();
+    repo.write(
+        "src/MyApp/Data/Map.hs",
+        "module MyApp.Data.Map (empty) where\nempty :: Int\nempty = 0\n",
+    )
+    .write(
+        "src/App/Crypto.hs",
+        "module App.Crypto (hash) where\nhash :: Int\nhash = 1\n",
+    )
+    .write(
+        "src/App/Main.hs",
+        r#"module App.Main (run) where
+import Data.Map
+import "containers" App.Crypto
+run :: Int
+run = 1
+"#,
+    );
+    let index = SymbolIndex::build(repo.root(), &[]);
+    let main_spans = index.file("src/App/Main.hs");
+    let map_imp = main_spans
+        .iter()
+        .find(|s| matches!(s.import_ref(), Some(ImportRef::HaskellModule { module, .. }) if module == "Data.Map"))
+        .unwrap();
+    let map_res = index.resolve_import(map_imp);
+    assert!(
+        map_res.files.is_empty(),
+        "external Data.Map must not match MyApp.Data.Map: {:?}",
+        map_res.files
+    );
+    let pkg_imp = main_spans
+        .iter()
+        .find(|s| matches!(s.import_ref(), Some(ImportRef::HaskellModule { package: Some(p), .. }) if p == "containers"))
+        .unwrap();
+    assert!(index.resolve_import(pkg_imp).files.is_empty());
+}
+
+#[test]
+fn moonbit_regression_tests_aliases_manifests_attributes_and_composite_impl() {
+    let repo = TestRepo::new();
+    repo.write("moon.mod.json", r#"{ "name": "org/app", "source": "src" }"#)
+        .write("src/secret/vault.mbt", "pub fn key() -> Int { 42 }\n")
+        .write(
+            "src/export/json/writer.mbt",
+            "pub fn write() -> String { \"{}\" }\n",
+        )
+        .write(
+            "src/front/moon.pkg.json",
+            r#"{
+  "import": [
+    { "path": "org/app/secret", "alias": "sec" },
+    "moonbitlang/core/json"
+  ]
+}"#,
+        )
+        .write(
+            "src/front/app.mbt",
+            r#"#cfg(target="js")
+pub const BACKEND : String = "js"
+
+pub typealias Array[Int] as Ints
+pub typealias @sec.Remote as Local
+pub typealias @sec.DirectType
+pub fnalias @sec.key as secret_key
+pub traitalias @sec.Show as LocalShow
+
+pub impl Show for (Int, String) with output(self, logger) {
+  let _ = @json.parse("{}")
+  let _ = @sec.key()
+}
+
+test {
+  inspect(1, content="expected")
+}
+
+#skip("flaky")
+test "real name" {
+  assert_true!(true)
+}
+"#,
+        );
+
+    let index = SymbolIndex::build(repo.root(), &[]);
+    let spans = index.file("src/front/app.mbt");
+
+    // [M7]: attribute `=` does not truncate const signature.
+    let backend = spans.iter().find(|s| s.name == "BACKEND").unwrap();
+    assert!(
+        backend
+            .signature()
+            .is_some_and(|sig| sig.contains("BACKEND : String")),
+        "unexpected BACKEND signature: {:?}",
+        backend.signature()
+    );
+
+    // [M2]: aliases bind local names, not target types.
+    for expected in ["Ints", "Local", "DirectType", "secret_key", "LocalShow"] {
+        assert!(
+            spans.iter().any(|s| s.name == expected),
+            "expected alias `{expected}` in {:?}",
+            spans.iter().map(|s| &s.name).collect::<Vec<_>>()
+        );
+    }
+    assert!(
+        !spans.iter().any(|s| s.name == "Array"),
+        "typealias must not extract referenced type `Array`"
+    );
+
+    // [m3]: composite `impl` type preserves full normalized type name.
+    assert!(
+        spans
+            .iter()
+            .any(|s| s.kind() == SymbolKind::Method && s.qualified == "(Int, String)::output"),
+        "expected `(Int, String)::output`, got {:?}",
+        spans.iter().map(|s| &s.qualified).collect::<Vec<_>>()
+    );
+
+    // [M1]: unnamed test uses `test_1` (not `"expected"`), attributed test uses `"real_name"` (not `"flaky"`).
+    assert!(spans.iter().any(|s| s.is_test() && s.name == "test_1"));
+    assert!(spans.iter().any(|s| s.is_test() && s.name == "real_name"));
+    assert!(
+        !spans
+            .iter()
+            .any(|s| s.name == "expected" || s.name == "flaky")
+    );
+
+    // [M4]: manifest resolves `@sec` -> `src/secret/vault.mbt` and keeps external `@json` external.
+    let sec_imp = spans
+        .iter()
+        .find(|s| s.import_ref() == Some(&ImportRef::MoonBitPackage("sec".into())))
+        .unwrap();
+    assert_eq!(
+        index
+            .resolve_import(sec_imp)
+            .files
+            .iter()
+            .map(|t| t.file.as_str())
+            .collect::<Vec<_>>(),
+        vec!["src/secret/vault.mbt"]
+    );
+    let json_imp = spans
+        .iter()
+        .find(|s| s.import_ref() == Some(&ImportRef::MoonBitPackage("json".into())))
+        .unwrap();
+    assert!(
+        index.resolve_import(json_imp).files.is_empty(),
+        "external moonbitlang/core/json must not match src/export/json/writer.mbt"
+    );
+}
+
+#[test]
+fn fsl_regression_annotations_label_scope_contextual_keywords_newline_state_and_governance() {
+    let v1 = r#"fsl 5
+
+governance ReleaseGate {
+  const MAX: Int = 5
+  def next(x: Int): Int = step + 1
+  def check(x: Int) -> Bool {
+    x > 0
+  }
+
+  state {
+    step: 0..5
+    error: Bool = false
+  }
+
+  // @ael-label gate.step
+  @requirement("REQ-1", "Advance step")
+  action step() {
+    step = step + 1
+  }
+
+  action process() {
+    error = true
+  }
+}
+"#;
+    let v2 = v1.replace("step = step + 1", "step = step + 2");
+    let syms = extract_symbols(Path::new("specs/gate.fsl"), v1);
+    for expected in [
+        "ReleaseGate",
+        "ReleaseGate::MAX",
+        "ReleaseGate::next",
+        "ReleaseGate::check",
+        "ReleaseGate::step",
+        "ReleaseGate::error",
+        "ReleaseGate::process",
+    ] {
+        assert!(
+            syms.iter().any(|s| s.qualified == expected),
+            "missing FSL symbol `{expected}` in {:?}",
+            syms.iter().map(|s| &s.qualified).collect::<Vec<_>>()
+        );
+    }
+
+    // [C1]: `@ael-label` above `@requirement(...)` hashes the `action` body.
+    let lbl1 = extract_labels(Path::new("specs/gate.fsl"), v1);
+    let lbl2 = extract_labels(Path::new("specs/gate.fsl"), &v2);
+    assert_eq!(lbl1[0].tag, "gate.step");
+    assert_ne!(lbl1[0].scope_hash, lbl2[0].scope_hash);
 }

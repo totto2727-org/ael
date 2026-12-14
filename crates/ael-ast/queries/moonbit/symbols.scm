@@ -18,9 +18,11 @@
 
 (error_type_definition) @enum
 
-(trait_alias_definition) @type_alias
+(trait_alias_definition) @trait_alias
 
 (function_alias_definition) @function_alias
+
+(using_declaration) @using
 
 (impl_definition) @impl
 

@@ -3,8 +3,8 @@
 
 // Tree-sitter grammar for FSL (Formal Specification Language, editions 4 and 5).
 // Covers kernel specs, compose, refinement, domain, requirements, business,
-// dbsystem, and machine blocks, plus comments, annotations, declarations, and
-// relative file imports (`from "..."`).
+// governance, dbsystem, and machine blocks, plus comments, annotations,
+// declarations, contextual keywords, and relative file imports (`from "..."`).
 module.exports = grammar({
   name: 'fsl',
 
@@ -33,7 +33,7 @@ module.exports = grammar({
 
     annotation: $ => prec.right(seq(
       '@',
-      field('name', $.identifier),
+      field('name', $._ident),
       optional($.paren_group),
     )),
 
@@ -45,10 +45,11 @@ module.exports = grammar({
         'domain',
         'requirements',
         'business',
+        'governance',
         'dbsystem',
         'machine',
       )),
-      field('name', $.identifier),
+      field('name', $._ident),
       optional(field('tag', $.string_literal)),
       field('body', $.spec_body),
     ),
@@ -88,8 +89,8 @@ module.exports = grammar({
     // compose: `use ShoppingCart as cart from "cart_v1.fsl"`
     use_declaration: $ => seq(
       'use',
-      field('target', $.identifier),
-      optional(seq('as', field('alias', $.identifier))),
+      field('target', $._ident),
+      optional(seq('as', field('alias', $._ident))),
       'from',
       field('path', $.string_literal),
     ),
@@ -97,7 +98,7 @@ module.exports = grammar({
     // generic import form: `import "foo.fsl"` or `import Foo from "foo.fsl"`
     import_declaration: $ => seq(
       'import',
-      optional(seq(field('target', $.identifier), 'from')),
+      optional(seq(field('target', $._ident), 'from')),
       field('path', $.string_literal),
     ),
 
@@ -105,7 +106,7 @@ module.exports = grammar({
     // `implements ExpenseToBe from "1_business.fsl" { }`
     seam_declaration: $ => prec.right(seq(
       field('keyword', choice('implements', 'delegates', 'before', 'after')),
-      field('target', $.identifier),
+      field('target', $._ident),
       'from',
       field('path', $.string_literal),
       optional(field('body', $.block)),
@@ -114,38 +115,47 @@ module.exports = grammar({
     type_declaration: $ => prec.right(seq(
       optional('symmetric'),
       'type',
-      field('name', $.identifier),
+      field('name', $._ident),
       '=',
-      repeat1($._non_brace_token),
+      repeat1($._expr_token),
     )),
 
     enum_declaration: $ => seq(
       optional('symmetric'),
       'enum',
-      field('name', $.identifier),
+      field('name', $._ident),
       field('body', $.block),
     ),
 
     struct_declaration: $ => seq(
       field('keyword', choice('struct', 'record')),
-      field('name', $.identifier),
+      field('name', $._ident),
       field('body', $.block),
     ),
 
     const_declaration: $ => prec.right(seq(
       'const',
-      field('name', $.identifier),
+      field('name', $._ident),
+      optional(seq(':', $.type_expr)),
       '=',
-      repeat1($._non_brace_token),
+      repeat1($._expr_token),
     )),
 
     def_declaration: $ => prec.right(seq(
       'def',
-      field('name', $.identifier),
+      field('name', $._ident),
       optional($.paren_group),
-      '=',
-      repeat1($._non_brace_token),
+      optional(seq(choice(':', '->'), $.type_expr)),
+      choice(
+        prec.right(seq('=', repeat1($._expr_token))),
+        field('body', $.block),
+      ),
     )),
+
+    type_expr: $ => choice(
+      seq(optional('-'), $.number_literal, '..', optional('-'), $.number_literal),
+      seq($._ident, optional(seq('.', $._ident)), optional($.angle_group)),
+    ),
 
     state_declaration: $ => seq(
       'state',
@@ -162,28 +172,19 @@ module.exports = grammar({
       '}',
     ),
 
-    state_field: $ => seq(
-      field('name', $.identifier),
+    state_field: $ => prec.right(seq(
+      field('name', $._ident),
       ':',
-      field('type', $.state_field_value),
-    ),
+      field('type', $.type_expr),
+      optional(seq('=', $.state_init_expr)),
+    )),
 
-    state_field_value: $ => prec.right(repeat1($._state_type_token)),
-
-    _state_type_token: $ => choice(
-      $.identifier,
-      $.number_literal,
+    state_init_expr: $ => choice(
+      seq(optional('-'), $.number_literal),
       $.string_literal,
       $.paren_group,
       $.bracket_group,
-      $.angle_group,
-      '..',
-      '=',
-      '->',
-      '=>',
-      '.',
-      '-',
-      '+',
+      seq($._ident, optional(seq('.', $._ident)), optional($.paren_group)),
     ),
 
     init_declaration: $ => seq(
@@ -200,11 +201,11 @@ module.exports = grammar({
     action_declaration: $ => prec.right(seq(
       optional('fair'),
       'action',
-      field('name', $.identifier),
+      field('name', $._ident),
       optional($.paren_group),
       optional(choice(
-        prec.right(seq('=', repeat1($._non_brace_token), optional(field('body', $.block)))),
-        prec.right(seq('->', repeat1($._non_brace_token))),
+        prec.right(seq('=', repeat1($._expr_token), optional(field('body', $.block)))),
+        prec.right(seq('->', repeat1($._expr_token))),
         field('body', $.block),
       )),
     )),
@@ -220,7 +221,7 @@ module.exports = grammar({
         'scenario',
         'forbidden',
       )),
-      field('name', $.identifier),
+      field('name', $._ident),
       optional($.string_literal),
       field('body', $.block),
     ),
@@ -232,7 +233,7 @@ module.exports = grammar({
 
     entity_declaration: $ => prec.right(seq(
       field('keyword', choice('entity', 'actor', 'number', 'error')),
-      field('name', $.identifier),
+      field('name', $._ident),
       optional(field('body', $.block)),
     )),
 
@@ -246,7 +247,7 @@ module.exports = grammar({
         'environment',
         'artifact',
       )),
-      field('name', $.identifier),
+      field('name', $._ident),
       field('body', $.spec_body),
     ),
 
@@ -266,7 +267,7 @@ module.exports = grammar({
         'migration',
         'resource',
       )),
-      field('name', $.identifier),
+      field('name', $._ident),
       optional($.string_literal),
       optional($.paren_group),
       optional(field('body', $.block)),
@@ -274,7 +275,9 @@ module.exports = grammar({
 
     _fallback_item: $ => choice(
       $.block,
-      $._non_brace_token,
+      $.paren_group,
+      $.bracket_group,
+      $._atom_token,
     ),
 
     block: $ => seq(
@@ -325,24 +328,11 @@ module.exports = grammar({
       $._keyword_token,
     ),
 
-    _keyword_token: _ => choice(
-      'fsl', 'spec', 'compose', 'refinement', 'domain', 'requirements',
-      'business', 'dbsystem', 'machine', 'verify', 'use', 'as', 'from',
-      'import', 'implements', 'delegates', 'before', 'after', 'symmetric',
-      'type', 'enum', 'struct', 'record', 'const', 'def', 'state', 'init',
-      'fair', 'action', 'invariant', 'trans', 'unless', 'until', 'reachable',
-      'leadsTo', 'scenario', 'forbidden', 'terminal', 'entity', 'actor',
-      'number', 'error', 'aggregate', 'effect', 'saga', 'database', 'table',
-      'environment', 'artifact', 'command', 'event', 'decide', 'evolve',
-      'step', 'rule', 'policy', 'goal', 'measure', 'concept', 'process',
-      'migration', 'resource', '@',
-    ),
-
     _angle_token: $ => choice(
       $.angle_group,
       $.paren_group,
       $.bracket_group,
-      $.identifier,
+      $._ident,
       $.number_literal,
       $.string_literal,
       ',',
@@ -352,10 +342,42 @@ module.exports = grammar({
       '-',
     ),
 
-    _non_brace_token: $ => choice(
+    // Expression tokens for `const`, `def`, `type`, and `action = ...` RHS.
+    // Excludes top-level/spec declaration starters so consecutive declarations
+    // terminate cleanly, while allowing common contextual words (`step`, `error`,
+    // `number`, `process`, etc.) as value identifiers.
+    _expr_token: $ => choice(
       $.paren_group,
       $.bracket_group,
       $._atom_token,
+      $._expr_contextual_keyword,
+    ),
+
+    _ident: $ => choice(
+      $.identifier,
+      alias($._contextual_keyword, $.identifier),
+    ),
+
+    _expr_contextual_keyword: _ => choice(
+      'step', 'error', 'number', 'resource', 'actor', 'entity', 'event',
+      'command', 'rule', 'policy', 'goal', 'measure', 'concept', 'process',
+      'migration', 'table', 'database', 'effect', 'saga', 'decide', 'evolve',
+      'record', 'artifact', 'environment', 'machine', 'business', 'domain',
+      'governance', 'requirements', 'refinement', 'compose', 'from', 'as',
+      'before', 'after', 'implements', 'delegates', 'verify', 'fsl',
+    ),
+
+    _contextual_keyword: $ => choice(
+      $._expr_contextual_keyword,
+      'spec', 'use', 'import', 'symmetric', 'type', 'enum', 'struct',
+      'const', 'def', 'state', 'init', 'fair', 'action', 'invariant',
+      'trans', 'unless', 'until', 'reachable', 'leadsTo', 'scenario',
+      'forbidden', 'terminal',
+    ),
+
+    _keyword_token: $ => choice(
+      $._contextual_keyword,
+      '@',
     ),
 
     _atom_token: $ => choice(

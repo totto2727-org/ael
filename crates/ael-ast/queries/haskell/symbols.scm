@@ -23,8 +23,18 @@
 (type_synonym
   name: (_) @name) @type_synonym
 
+(data_family
+  name: (_) @name) @data_family
+
+(type_family
+  name: (_) @name) @type_family
+
 (class
   name: (_) @name) @class
 
 (instance
   name: (_) @name) @instance
+
+(foreign_import) @foreign_import
+
+(pattern_synonym) @pattern_synonym

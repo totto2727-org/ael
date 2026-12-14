@@ -312,3 +312,233 @@ impl.Bind(ref.component("secret")) {
         "expected arch/forbidden-dep on front/app.mbt, got {forbidden_files:?}"
     );
 }
+
+#[test]
+fn regression_c1_c2_m3_m4_label_verifier_drift_wbtest_and_moonbit_manifest_forbids() {
+    let repo = TestRepo::new();
+    repo.with_kcl_mod("regressions", &[])
+        .spec(
+            "system.k",
+            r#"import ael
+import ael.impl
+import ael.ref
+
+ael.Component("specs") {
+    title = "FSL"
+    statement = "FSL specs."
+}
+
+ael.Component("hs_core") {
+    title = "Haskell"
+    statement = "Haskell core."
+}
+
+ael.Component("mbt_front") {
+    title = "MoonBit Front"
+    statement = "MoonBit front package."
+    forbids = [ref.component("mbt_secret")]
+}
+
+ael.Component("mbt_secret") {
+    title = "MoonBit Secret"
+    statement = "MoonBit secret package."
+}
+
+ael.Operation(ref.component("specs"), "step") {
+    title = "Step"
+    statement = "Advances state."
+}
+
+ael.Operation(ref.component("hs_core"), "verify") {
+    title = "Verify"
+    statement = "Verifies input."
+}
+
+impl.Bind(ref.component("specs")) {
+    owns = [impl.glob("specs/**")]
+}
+
+impl.Bind(ref.component("hs_core")) {
+    owns = [impl.glob("hs/**")]
+}
+
+impl.Bind(ref.component("mbt_front")) {
+    owns = [impl.glob("src/front/**")]
+}
+
+impl.Bind(ref.component("mbt_secret")) {
+    owns = [impl.glob("src/secret/**")]
+}
+
+impl.Bind(ref.component("specs").operation("step")) {
+    code = [
+        impl.symbol("Gate::step", file = "specs/gate.fsl")
+        impl.label("fsl.step")
+    ]
+}
+
+impl.Bind(ref.component("hs_core").operation("verify")) {
+    code = [
+        impl.symbol("verify", file = "hs/Auth.hs")
+        impl.label("hs.verify")
+    ]
+    verified_by = [
+        impl.symbol("prop_verify", file = "test/AuthSpec.hs")
+    ]
+}
+"#,
+        )
+        .write(
+            "specs/gate.fsl",
+            r#"fsl 5
+spec Gate {
+  state { n: 0..5 }
+  init { n = 0 }
+
+  // @ael-label fsl.step
+  @requirement("REQ-1", "Increment n")
+  action step() {
+    n = n + 1
+  }
+}
+"#,
+        )
+        .write(
+            "hs/Auth.hs",
+            r#"module Auth (verify) where
+
+-- @ael-label hs.verify
+verify :: String -> Bool
+verify "" = False
+verify s = length s > 1
+"#,
+        )
+        .write(
+            "test/AuthSpec.hs",
+            r#"module AuthSpec (prop_verify) where
+
+prop_verify :: String -> Bool
+prop_verify "" = True
+prop_verify s = length s >= 1
+"#,
+        )
+        .write("moon.mod.json", r#"{ "name": "org/app", "source": "src" }"#)
+        .write("src/secret/vault.mbt", "pub fn key() -> Int { 7 }\n")
+        .write("src/front/moon.pkg.json", r#"{ "import": [] }"#)
+        .write("src/front/app.mbt", "pub fn ok() -> Int { 1 }\n")
+        // [M3]: `_wbtest.mbt` in production dir must be excluded from production ownership & forbids.
+        .write(
+            "src/front/app_wbtest.mbt",
+            "test \"whitebox\" { let _ = @secret.key() }\n",
+        );
+
+    let mut engine = Engine::new(EngineConfig::new(repo.root())).expect("engine");
+    engine.lock().expect("lock succeeds");
+
+    // Clean check: `_wbtest.mbt` does not trigger unowned-file or arch/forbidden-dep.
+    let clean = engine.check(&accepted_strict_opts()).expect("clean check");
+    let clean_errors: Vec<_> = diagnostics(&clean)
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        clean_errors.is_empty(),
+        "expected clean check with _wbtest.mbt, got: {clean_errors:?}"
+    );
+
+    // [C1] Haskell: keep signature IDENTICAL, edit ONLY the body -> must fire DriftLabelModified!
+    repo.write(
+        "hs/Auth.hs",
+        r#"module Auth (verify) where
+
+-- @ael-label hs.verify
+verify :: String -> Bool
+verify "" = False
+verify _ = True
+"#,
+    );
+    let hs_body_drift = engine
+        .check(&accepted_strict_opts())
+        .expect("check after hs body-only edit");
+    assert!(
+        diagnostics(&hs_body_drift)
+            .iter()
+            .any(|d| d.rule == Rule::DriftLabelModified
+                && d.loc
+                    .as_ref()
+                    .is_some_and(|l| l.file.as_os_str() == "hs/Auth.hs")),
+        "expected drift/label-modified on Haskell body-only edit, got: {:?}",
+        diagnostics(&hs_body_drift)
+    );
+
+    // [C1] FSL: edit ONLY action body under `@requirement(...)` -> must fire DriftLabelModified!
+    repo.write(
+        "specs/gate.fsl",
+        r#"fsl 5
+spec Gate {
+  state { n: 0..5 }
+  init { n = 0 }
+
+  // @ael-label fsl.step
+  @requirement("REQ-1", "Increment n")
+  action step() {
+    n = n + 2
+  }
+}
+"#,
+    );
+    let fsl_annot_drift = engine
+        .check(&accepted_strict_opts())
+        .expect("check after annotated fsl body edit");
+    assert!(
+        diagnostics(&fsl_annot_drift)
+            .iter()
+            .any(|d| d.rule == Rule::DriftLabelModified
+                && d.loc
+                    .as_ref()
+                    .is_some_and(|l| l.file.as_os_str() == "specs/gate.fsl")),
+        "expected drift/label-modified on annotated FSL action edit, got: {:?}",
+        diagnostics(&fsl_annot_drift)
+    );
+
+    // [C2] Haskell: edit ONLY the 2nd clause of a bound multi-clause verifier -> must fire DriftVerifierModified!
+    repo.write(
+        "test/AuthSpec.hs",
+        r#"module AuthSpec (prop_verify) where
+
+prop_verify :: String -> Bool
+prop_verify "" = True
+prop_verify _ = True
+"#,
+    );
+    let verifier_drift = engine
+        .check(&accepted_strict_opts())
+        .expect("check after 2nd clause verifier edit");
+    assert!(
+        diagnostics(&verifier_drift)
+            .iter()
+            .any(|d| d.rule == Rule::DriftVerifierModified),
+        "expected drift/verifier-modified on 2nd-clause edit, got: {:?}",
+        diagnostics(&verifier_drift)
+    );
+
+    // [M4] MoonBit: aliased `moon.pkg.json` import into forbidden component triggers arch/forbidden-dep.
+    repo.write(
+        "src/front/moon.pkg.json",
+        r#"{ "import": [{ "path": "org/app/secret", "alias": "sec" }] }"#,
+    )
+    .write("src/front/app.mbt", "pub fn ok() -> Int { @sec.key() }\n");
+    let alias_forbid = engine
+        .check(&accepted_strict_opts())
+        .expect("check after aliased moonbit import");
+    assert!(
+        diagnostics(&alias_forbid)
+            .iter()
+            .any(|d| d.rule == Rule::ArchForbiddenDep
+                && d.loc
+                    .as_ref()
+                    .is_some_and(|l| l.file.as_os_str() == "src/front/app.mbt")),
+        "expected arch/forbidden-dep on aliased MoonBit import, got: {:?}",
+        diagnostics(&alias_forbid)
+    );
+}

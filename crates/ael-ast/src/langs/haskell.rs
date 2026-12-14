@@ -8,10 +8,10 @@ use tree_sitter::{Language, Node, Query, QueryCursor, StreamingIterator, Tree};
 
 use crate::index::ImportResolveCtx;
 use crate::langs::LanguageSpec;
-use crate::model::{DeclKind, ImportRef, LanguageId, SymbolSpan};
+use crate::model::{DeclKind, ImportRef, LanguageId, SymbolKind, SymbolSpan};
 use crate::query::{
-    DeclSpec, SpanBuilder, compile_query, normalize_whitespace, path_is_test_or_bench,
-    path_module_parts,
+    DeclSpec, SpanBuilder, compile_query, find_first_descendant_text, normalize_whitespace,
+    path_is_test_or_bench, path_module_parts, strip_quotes,
 };
 
 const SYMBOLS_SCM: &str = include_str!("../../queries/haskell/symbols.scm");
@@ -43,16 +43,17 @@ impl LanguageSpec for HaskellLang {
     fn extract_symbols_from_tree(&self, path: &Path, source: &str, tree: &Tree) -> Vec<SymbolSpan> {
         let src = source.as_bytes();
         let (module_path, explicit_exports) = extract_header_info(tree.root_node(), src, path);
-        let mut out = SpanBuilder::new(path, module_path.clone(), source);
+        let mut out = SpanBuilder::new(path, module_path, source);
         let path_is_test = path_is_test_or_bench(path);
 
         let query = self.query();
         let mut cursor = QueryCursor::new();
         let mut matches = cursor.matches(query, tree.root_node(), src);
 
-        let mut signatures: BTreeMap<String, String> = BTreeMap::new();
-        let mut emitted_bindings: BTreeSet<String> = BTreeSet::new();
-        let mut decl_matches: Vec<(&str, Node<'_>, Option<Node<'_>>)> = Vec::new();
+        let mut signatures: BTreeMap<String, (Node<'_>, String)> = BTreeMap::new();
+        let mut binding_order: Vec<String> = Vec::new();
+        let mut binding_clauses: BTreeMap<String, Vec<Node<'_>>> = BTreeMap::new();
+        let mut other_decls: Vec<(&str, Node<'_>, Option<Node<'_>>)> = Vec::new();
 
         while let Some(m) = matches.next() {
             let mut item_node: Option<(&str, Node<'_>)> = None;
@@ -91,7 +92,20 @@ impl LanguageSpec for HaskellLang {
                     {
                         let target = raw_mod.trim().to_owned();
                         if !target.is_empty() {
-                            out.push_import(node, target.clone(), ImportRef::HaskellModule(target));
+                            let package = node
+                                .child_by_field_name("package")
+                                .and_then(|n| n.utf8_text(src).ok())
+                                .map(strip_quotes)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned);
+                            out.push_import(
+                                node,
+                                target.clone(),
+                                ImportRef::HaskellModule {
+                                    module: target,
+                                    package,
+                                },
+                            );
                         }
                     }
                 }
@@ -99,12 +113,27 @@ impl LanguageSpec for HaskellLang {
                     if let Ok(sig_text) = node.utf8_text(src) {
                         let normalized = normalize_whitespace(sig_text);
                         for name in signature_names(node, src) {
-                            signatures.entry(name).or_insert_with(|| normalized.clone());
+                            signatures
+                                .entry(name)
+                                .or_insert_with(|| (node, normalized.clone()));
                         }
                     }
                 }
+                "function" | "bind" if is_top_level_decl(node) => {
+                    if let Some(name) = name_node
+                        .and_then(|n| n.utf8_text(src).ok())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let key = name.to_owned();
+                        if !binding_clauses.contains_key(&key) {
+                            binding_order.push(key.clone());
+                        }
+                        binding_clauses.entry(key).or_default().push(node);
+                    }
+                }
                 _ if is_top_level_decl(node) => {
-                    decl_matches.push((tag, node, name_node));
+                    other_decls.push((tag, node, name_node));
                 }
                 _ => {}
             }
@@ -116,9 +145,34 @@ impl LanguageSpec for HaskellLang {
                 .is_none_or(|exports| exports.contains(name))
         };
 
-        for (tag, node, name_node) in decl_matches {
+        // Emit grouped multi-clause functions/bindings with unioned LineSpan and full-clause body_hash.
+        for name in binding_order {
+            let Some(clauses) = binding_clauses.get(&name) else {
+                continue;
+            };
+            let first = clauses[0];
+            let mut nodes = Vec::with_capacity(clauses.len() + 1);
+            let sig = if let Some((sig_node, sig_text)) = signatures.get(&name) {
+                nodes.push(*sig_node);
+                Some(sig_text.clone())
+            } else {
+                header_before_ast_boundary(first, src, &["=", "match", "where"])
+            };
+            nodes.extend_from_slice(clauses);
+
+            let is_test = path_is_test && is_haskell_test_name(&name);
+            out.push_decl_nodes(
+                DeclSpec::new(first, DeclKind::Function, &name)
+                    .public(is_exported(&name))
+                    .test(is_test)
+                    .signature(sig),
+                &nodes,
+            );
+        }
+
+        for (tag, node, name_node) in other_decls {
             match tag {
-                "function" | "bind" => {
+                "data_type" | "data_family" => {
                     let Some(name) = name_node
                         .and_then(|n| n.utf8_text(src).ok())
                         .map(str::trim)
@@ -126,34 +180,11 @@ impl LanguageSpec for HaskellLang {
                     else {
                         continue;
                     };
-                    // Multiple pattern-matching equations for the same function share one symbol.
-                    if !emitted_bindings.insert(name.to_owned()) {
-                        continue;
-                    }
-                    let sig = signatures
-                        .get(name)
-                        .cloned()
-                        .or_else(|| first_line_signature(node, src));
-                    let is_test = path_is_test
-                        && (name == "spec"
-                            || name.starts_with("test_")
-                            || name.starts_with("prop_"));
-                    out.push_decl(
-                        DeclSpec::new(node, DeclKind::Function, name)
-                            .public(is_exported(name))
-                            .test(is_test)
-                            .signature(sig),
+                    let sig = header_before_ast_boundary(
+                        node,
+                        src,
+                        &["=", "where", "constructors", "deriving"],
                     );
-                }
-                "data_type" => {
-                    let Some(name) = name_node
-                        .and_then(|n| n.utf8_text(src).ok())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    else {
-                        continue;
-                    };
-                    let sig = header_before_token(node, src, &["=", "where"]);
                     out.push_decl(
                         DeclSpec::new(node, DeclKind::Enum, name)
                             .public(is_exported(name))
@@ -168,14 +199,18 @@ impl LanguageSpec for HaskellLang {
                     else {
                         continue;
                     };
-                    let sig = header_before_token(node, src, &["=", "where"]);
+                    let sig = header_before_ast_boundary(
+                        node,
+                        src,
+                        &["=", "where", "constructor", "constructors", "deriving"],
+                    );
                     out.push_decl(
                         DeclSpec::new(node, DeclKind::Struct, name)
                             .public(is_exported(name))
                             .signature(sig),
                     );
                 }
-                "type_synonym" => {
+                "type_synonym" | "type_family" => {
                     let Some(name) = name_node
                         .and_then(|n| n.utf8_text(src).ok())
                         .map(str::trim)
@@ -183,7 +218,11 @@ impl LanguageSpec for HaskellLang {
                     else {
                         continue;
                     };
-                    let sig = node.utf8_text(src).ok().map(normalize_whitespace);
+                    let sig = if tag == "type_family" {
+                        header_before_ast_boundary(node, src, &["where", "closed_family"])
+                    } else {
+                        node.utf8_text(src).ok().map(normalize_whitespace)
+                    };
                     out.push_decl(
                         DeclSpec::new(node, DeclKind::TypeAlias, name)
                             .public(is_exported(name))
@@ -198,7 +237,11 @@ impl LanguageSpec for HaskellLang {
                     else {
                         continue;
                     };
-                    let sig = header_before_token(node, src, &["where"]);
+                    let sig = header_before_ast_boundary(
+                        node,
+                        src,
+                        &["where", "class_declarations", "declarations"],
+                    );
                     out.push_decl(
                         DeclSpec::new(node, DeclKind::Trait, name)
                             .public(is_exported(name))
@@ -223,13 +266,43 @@ impl LanguageSpec for HaskellLang {
                     } else {
                         format!("{class_name}::{head_type}")
                     };
-                    let sig = header_before_token(node, src, &["where"]);
+                    let sig = header_before_ast_boundary(
+                        node,
+                        src,
+                        &["where", "instance_declarations", "declarations"],
+                    );
                     out.push_decl(
                         DeclSpec::new(node, DeclKind::Class, class_name)
                             .qualified(qualified)
                             .public(true)
                             .signature(sig),
                     );
+                }
+                "foreign_import" => {
+                    if let Some(sig_node) = node.child_by_field_name("signature")
+                        && let Some(name) = signature_names(sig_node, src).into_iter().next()
+                    {
+                        let sig = node.utf8_text(src).ok().map(normalize_whitespace);
+                        out.push_decl(
+                            DeclSpec::new(node, DeclKind::Function, &name)
+                                .public(is_exported(&name))
+                                .signature(sig),
+                        );
+                    }
+                }
+                "pattern_synonym" => {
+                    if let Some(name) = find_first_descendant_text(node, "constructor", src)
+                        .or_else(|| find_first_descendant_text(node, "name", src))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let sig = header_before_ast_boundary(node, src, &["=", "<-", "where"]);
+                        out.push_decl(
+                            DeclSpec::new(node, DeclKind::Function, name)
+                                .public(is_exported(name))
+                                .signature(sig),
+                        );
+                    }
                 }
                 _ => {}
             }
@@ -239,15 +312,42 @@ impl LanguageSpec for HaskellLang {
     }
 
     fn resolve_import(&self, ctx: &ImportResolveCtx<'_>, import: &ImportRef) -> Vec<String> {
-        let ImportRef::HaskellModule(module) = import else {
+        let ImportRef::HaskellModule { module, package } = import else {
             return Vec::new();
         };
+        // GHC PackageImports (`import "containers" Data.Map`) targeting another package are external.
+        if let Some(pkg) = package.as_deref()
+            && pkg != "this"
+        {
+            return Vec::new();
+        }
+
+        let expected_qualified = module.replace('.', "::");
         let rel_path = format!("{}.hs", module.replace('.', "/"));
         let suffix = format!("/{rel_path}");
 
         let mut matches = Vec::new();
         for file in ctx.index.parsed_files() {
-            if file == rel_path || file.ends_with(&suffix) {
+            if file == ctx.from_file
+                || !file.ends_with(".hs")
+                || path_is_test_or_bench(Path::new(file))
+            {
+                continue;
+            }
+            let declared_module = ctx
+                .index
+                .file(file)
+                .iter()
+                .find(|s| s.kind() == SymbolKind::Module)
+                .map(|s| s.qualified.as_str());
+
+            let matched = match declared_module {
+                // Explicit `module Foo.Bar where`: require exact qualified module match.
+                Some(declared) => declared == expected_qualified,
+                // Headerless file: fall back to module path suffix match.
+                None => file == rel_path || file.ends_with(&suffix),
+            };
+            if matched {
                 matches.push(file.to_owned());
             }
         }
@@ -265,6 +365,15 @@ fn is_top_level_decl(node: Node<'_>) -> bool {
             .is_none_or(|grand| grand.kind() == "haskell")
 }
 
+fn is_haskell_test_name(name: &str) -> bool {
+    matches!(name, "spec" | "tests")
+        || name.starts_with("test_")
+        || name.starts_with("prop_")
+        || name.starts_with("hprop_")
+        || name.starts_with("unit_")
+        || (name.starts_with("test") && name.as_bytes().get(4).is_some_and(u8::is_ascii_uppercase))
+}
+
 fn extract_header_info(
     root: Node<'_>,
     src: &[u8],
@@ -276,23 +385,40 @@ fn extract_header_info(
         if child.kind() != "header" {
             continue;
         }
-        let module_path = child
+        let raw_module = child
             .child_by_field_name("module")
             .and_then(|n| n.utf8_text(src).ok())
-            .map(|s| s.trim().replace('.', "::"))
-            .filter(|s| !s.is_empty())
-            .unwrap_or(fallback);
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let module_path = raw_module.map(|s| s.replace('.', "::")).unwrap_or(fallback);
 
-        let exports = child.child_by_field_name("exports").map(|exp_node| {
+        let exports = child.child_by_field_name("exports").and_then(|exp_node| {
             let mut names = BTreeSet::new();
             let mut stack = vec![exp_node];
             while let Some(cur) = stack.pop() {
-                if matches!(cur.kind(), "variable" | "name" | "constructor" | "type")
-                    && let Ok(text) = cur.utf8_text(src)
+                // `module Foo (module Foo) where` re-exports all top-level declarations in Foo.
+                if cur.kind() == "module_export"
+                    && let Some(exported_mod) = cur
+                        .child_by_field_name("module")
+                        .and_then(|n| n.utf8_text(src).ok())
+                        .map(str::trim)
+                    && raw_module == Some(exported_mod)
+                {
+                    return None;
+                }
+                if matches!(
+                    cur.kind(),
+                    "variable" | "name" | "constructor" | "type" | "prefix_id" | "operator"
+                ) && let Ok(text) = cur.utf8_text(src)
                 {
                     let trimmed = text.trim();
                     if !trimmed.is_empty() {
                         names.insert(trimmed.to_owned());
+                        let unwrapped =
+                            trimmed.trim_start_matches('(').trim_end_matches(')').trim();
+                        if !unwrapped.is_empty() {
+                            names.insert(unwrapped.to_owned());
+                        }
                     }
                 }
                 let mut c = cur.walk();
@@ -300,7 +426,7 @@ fn extract_header_info(
                     stack.push(ch);
                 }
             }
-            names
+            Some(names)
         });
 
         return (module_path, exports);
@@ -333,22 +459,14 @@ fn signature_names(node: Node<'_>, src: &[u8]) -> Vec<String> {
     out
 }
 
-fn first_line_signature(node: Node<'_>, src: &[u8]) -> Option<String> {
-    let text = node.utf8_text(src).ok()?;
-    let line = text.lines().next()?;
-    let head = line.split('=').next().unwrap_or(line);
-    let cleaned = normalize_whitespace(head);
-    (!cleaned.is_empty()).then_some(cleaned)
-}
-
-fn header_before_token(node: Node<'_>, src: &[u8], stop_tokens: &[&str]) -> Option<String> {
-    let text = node.utf8_text(src).ok()?;
-    let mut cut = text.len();
-    for tok in stop_tokens {
-        if let Some(pos) = text.find(tok) {
-            cut = cut.min(pos);
-        }
-    }
-    let cleaned = normalize_whitespace(&text[..cut]);
+/// Slice a declaration header up to the first direct AST child whose node kind is in `stop_kinds`.
+fn header_before_ast_boundary(node: Node<'_>, src: &[u8], stop_kinds: &[&str]) -> Option<String> {
+    let mut cursor = node.walk();
+    let end = node
+        .children(&mut cursor)
+        .find(|child| stop_kinds.contains(&child.kind()))
+        .map_or(node.end_byte(), |child| child.start_byte());
+    let slice = std::str::from_utf8(&src[node.start_byte()..end]).ok()?;
+    let cleaned = normalize_whitespace(slice);
     (!cleaned.is_empty()).then_some(cleaned)
 }

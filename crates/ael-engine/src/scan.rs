@@ -531,6 +531,7 @@ pub(crate) fn sibling_test_files(index: &SymbolIndex, file: &str) -> Vec<String>
         format!("{stem}.test.{ext}"),
         format!("{stem}.spec.{ext}"),
         format!("{stem}_test.{ext}"),
+        format!("{stem}_wbtest.{ext}"),
         format!("{prefix}test_{basename}.{ext}"),
     ];
     let verif_set: BTreeSet<&str> = index.verification_files().collect();
