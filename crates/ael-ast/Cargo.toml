@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Multilingual Tree-sitter symbol, label, and import extraction for AEL"
+build = "src/build.rs"
+
+[build-dependencies]
+cc.workspace = true
 
 [dependencies]
 anyhow.workspace = true
@@ -21,6 +25,9 @@ strum.workspace = true
 tree-sitter.workspace = true
 tree-sitter-c.workspace = true
 tree-sitter-go.workspace = true
+tree-sitter-haskell.workspace = true
+tree-sitter-language.workspace = true
+tree-sitter-moonbit.workspace = true
 tree-sitter-python.workspace = true
 tree-sitter-rust.workspace = true
 tree-sitter-typescript.workspace = true

@@ -231,7 +231,7 @@ pub fn has_child_text(node: Node<'_>, src: &[u8], kind: &str, pred: impl Fn(&str
 }
 
 /// Union of Tree-sitter comment node kinds across all built-in language grammars.
-const ALL_COMMENT_KINDS: &[&str] = &["comment", "line_comment", "block_comment"];
+const ALL_COMMENT_KINDS: &[&str] = &["comment", "line_comment", "block_comment", "haddock"];
 
 /// Specification for a concrete declaration span passed to [`SpanBuilder::push_decl`].
 #[derive(Debug, Clone)]
@@ -471,6 +471,7 @@ pub fn path_is_test_or_bench(path: &Path) -> bool {
             if stem.starts_with("test_")
                 || stem.starts_with("bench_")
                 || stem.ends_with("_test")
+                || stem.ends_with("_wbtest")
                 || stem.ends_with("_bench")
             {
                 return true;
@@ -597,7 +598,15 @@ impl<'a> CommentLabelExtractor<'a> {
                 | "function_declaration"
                 | "generator_function_declaration"
                 | "method_definition"
-                | "method_declaration" => return Some(parent),
+                | "method_declaration"
+                | "function"
+                | "bind"
+                | "impl_definition"
+                | "test_definition"
+                | "action_declaration"
+                | "property_declaration"
+                | "init_declaration"
+                | "def_declaration" => return Some(parent),
                 "arrow_function"
                 | "function_expression"
                 | "func_literal"

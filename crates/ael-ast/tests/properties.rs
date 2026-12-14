@@ -13,6 +13,9 @@ const SAMPLE_PATHS: &[(&str, LanguageId)] = &[
     ("src/view.tsx", LanguageId::TypeScript),
     ("pkg/service.go", LanguageId::Go),
     ("app/worker.py", LanguageId::Python),
+    ("spec/cart.fsl", LanguageId::Fsl),
+    ("src/App/Main.hs", LanguageId::Haskell),
+    ("src/core/lib.mbt", LanguageId::MoonBit),
 ];
 
 /// Compute byte offsets for each 1-based line `(start_byte, end_byte)` in `source`.
@@ -120,6 +123,15 @@ fn extract_symbols_preserves_utf8_boundaries_inside_valid_multilingual_syntax(tc
         ),
         LanguageId::Python => format!(
             "# {comment_line}\n# @ael-label {label_tag}\ndef {ident}():\n    return \"{escaped_literal}\"\n"
+        ),
+        LanguageId::Fsl => format!(
+            "fsl 5\nspec Sample {{\n  // {comment_line}\n  // @ael-label {label_tag}\n  action {ident}() {{\n    requires \"{escaped_literal}\" != \"\"\n  }}\n}}\n"
+        ),
+        LanguageId::Haskell => format!(
+            "module Sample where\n-- {comment_line}\n-- @ael-label {label_tag}\n{ident} :: String\n{ident} = \"{escaped_literal}\"\n"
+        ),
+        LanguageId::MoonBit => format!(
+            "// {comment_line}\n// @ael-label {label_tag}\npub fn {ident}() -> String {{\n  \"{escaped_literal}\"\n}}\n"
         ),
     };
 

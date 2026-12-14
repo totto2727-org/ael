@@ -18,8 +18,8 @@ pub use crate::index::{
     FileUpdate, FileUpdateMode, ImportResolveCtx, SymbolIndex, VerificationIndex,
 };
 pub use crate::langs::{
-    CLang, LanguageSpec, PythonLang, RustLang, TypeScriptLang, extract_labels, extract_symbols,
-    language_for_path,
+    CLang, FslLang, GoLang, HaskellLang, LanguageSpec, MoonBitLang, PythonLang, RustLang,
+    TypeScriptLang, extract_labels, extract_symbols, language_for_path,
 };
 pub use crate::model::{
     AnchorTarget, CHeader, ImportRef, LabelSpan, LanguageId, PythonImport, RepoPath,

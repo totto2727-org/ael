@@ -759,6 +759,12 @@ fn external_import_matches(import: &ExternalImport, name: &str) -> bool {
                 .unwrap_or(name)
                 == path
         }
+        ExternalImport::HaskellModule(module) => module
+            .strip_prefix(name)
+            .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('.')),
+        ExternalImport::MoonBitPackage(pkg) => pkg
+            .strip_prefix(name)
+            .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('/')),
     }
 }
 

@@ -1337,7 +1337,11 @@ impl SymbolIndex {
                 return typescript::resolve_request(&ctx, import_ref);
             }
             ImportRef::CHeader(header) => return c::resolve_includes(&ctx, header),
-            ImportRef::RustPath(_) | ImportRef::GoPackage(_) => {}
+            ImportRef::RustPath(_)
+            | ImportRef::GoPackage(_)
+            | ImportRef::FslFile { .. }
+            | ImportRef::HaskellModule(_)
+            | ImportRef::MoonBitPackage(_) => {}
         }
 
         let lang = language_for_id(import_ref.language_id());
@@ -1356,6 +1360,11 @@ impl SymbolIndex {
             let external = match import_ref {
                 ImportRef::RustPath(raw) => self.external_rust_crate(span, raw),
                 ImportRef::GoPackage(path) => Some(ExternalImport::GoPackage(path.clone())),
+                ImportRef::HaskellModule(module) => {
+                    Some(ExternalImport::HaskellModule(module.clone()))
+                }
+                ImportRef::MoonBitPackage(pkg) => Some(ExternalImport::MoonBitPackage(pkg.clone())),
+                ImportRef::FslFile { .. } => None,
                 _ => unreachable!("resolved by the owning language"),
             };
             if let Some(import) = external {
